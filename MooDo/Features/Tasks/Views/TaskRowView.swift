@@ -3,9 +3,13 @@ import SwiftData
 
 struct TaskRowView: View {
     // Grip width plus the gap before the checkbox.
-    static let dragHandleGutterWidth: CGFloat = 14 + 8
+    static let dragHandleSpacing: CGFloat = 8
+    static let dragHandleGutterWidth: CGFloat = 14 + dragHandleSpacing
+    static let selectionLeadingInset: CGFloat = 4
+    static let selectionTrailingInset: CGFloat = 10
 
     @Bindable var task: Task
+    let isSelected: Bool
     
     @Binding var editTaskId: PersistentIdentifier?
     @Binding var editTaskTitle: String
@@ -14,16 +18,21 @@ struct TaskRowView: View {
     var focusedField: FocusState<TaskFocusField?>.Binding
     
     let onSave: () -> Void
+    let onEdit: () -> Void
     let onCancel: () -> Void
     let onDelete: () -> Void
-    let onCompletionChange: () -> Void
+    let onToggleCompletion: () -> Void
     
     private var isEditing: Bool {
         editTaskId == task.persistentModelID
     }
     
     private var showEditButton: Bool {
-        isEditing || hoveredTaskId == task.persistentModelID
+        isEditing || isSelected || hoveredTaskId == task.persistentModelID
+    }
+
+    private var isEditorFocused: Bool {
+        focusedField.wrappedValue == .editTask(task.persistentModelID)
     }
     
     private var canSave: Bool {
@@ -50,13 +59,26 @@ struct TaskRowView: View {
                     )
                     .font(.system(size: 14))
                     .textFieldStyle(.plain)
+                    .accessibilityIdentifier("edit-task-field")
                     .foregroundStyle(.pastureText)
                     .focused(
                         focusedField,
                         equals: .editTask(task.persistentModelID)
                     )
+                    .onAppear {
+                        // A reopened editor needs a new focus request, even for the same task.
+                        focusedField.wrappedValue = nil
+                        DispatchQueue.main.async {
+                            guard editTaskId == task.persistentModelID else { return }
+                            focusedField.wrappedValue = .editTask(task.persistentModelID)
+                        }
+                    }
                     .onSubmit {
                         onSave()
+                    }
+                    .onKeyPress(.escape, phases: .down) { _ in
+                        onCancel()
+                        return .handled
                     }
                     .onExitCommand {
                         onCancel()
@@ -70,24 +92,18 @@ struct TaskRowView: View {
                 )
                 .overlay {
                     RoundedRectangle(cornerRadius: 9)
-                        .strokeBorder(.pastureBorder, lineWidth: 1)
-                        .allowsHitTesting(false)
-                }
-                .overlay {
-                    RoundedRectangle(cornerRadius: 13)
-                        .strokeBorder(.pastureGreen, lineWidth: 2)
-                        .padding(-4)
-                        .opacity(
-                            focusedField.wrappedValue == .editTask(task.persistentModelID)
-                                ? 1 : 0
+                        .strokeBorder(
+                            isEditorFocused ? Color.pastureGreen : Color.pastureBorder,
+                            lineWidth: isEditorFocused ? 2 : 1
                         )
                         .allowsHitTesting(false)
                 }
-                // Leave room for the focus ring before the external Save button.
-                .padding(.trailing, 4)
             } else {
                 // Complete task
-                Toggle(isOn: $task.isCompleted) {
+                Toggle(isOn: Binding(
+                    get: { task.isCompleted },
+                    set: { _ in onToggleCompletion() }
+                )) {
                     Text(task.title)
                         .font(.system(size: 14))
                         .foregroundStyle(
@@ -99,9 +115,7 @@ struct TaskRowView: View {
                         )
                 }
                 .toggleStyle(PastureCheckboxStyle())
-                .onChange(of: task.isCompleted) {
-                    onCompletionChange()
-                }
+                .disabled(editTaskId != nil)
             }
             
             // Some space
@@ -114,9 +128,7 @@ struct TaskRowView: View {
                 if isEditing {
                     onSave()
                 } else {
-                    editTaskTitle = task.title
-                    editTaskId = task.persistentModelID
-                    focusedField.wrappedValue = .editTask(task.persistentModelID)
+                    onEdit()
                 }
             } label: {
                 Label(
@@ -124,16 +136,17 @@ struct TaskRowView: View {
                     systemImage: isEditing ? "checkmark" : "pencil"
                 )
                 .labelStyle(.iconOnly)
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: isEditing ? 12 : 14, weight: .medium))
                 .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
                 .background(
-                    isEditing ? Color.pastureChecked : Color.pastureBackground,
+                    isEditing ? Color.pastureChecked : Color.clear,
                     in: RoundedRectangle(cornerRadius: 5)
                 )
                 .overlay {
                     RoundedRectangle(cornerRadius: 5)
                         .strokeBorder(
-                            isEditing ? Color.pastureChecked : Color.pastureBorder,
+                            isEditing ? Color.pastureGreen.opacity(0.25) : Color.clear,
                             lineWidth: 1
                         )
                 }
@@ -161,6 +174,7 @@ struct TaskRowView: View {
                 .labelStyle(.iconOnly)
                 .font(.system(size: isEditing ? 12 : 15, weight: .regular))
                 .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
                 .if(isEditing) {
                     $0.background(
                         .pastureBackground,
@@ -178,7 +192,7 @@ struct TaskRowView: View {
             .foregroundStyle(.pastureMuted)
             .help(isEditing ? "Cancel editing" : "Delete task")
         }
-        .frame(maxWidth: .infinity, minHeight: isEditing ? 48 : nil)
+        .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
     }
 }

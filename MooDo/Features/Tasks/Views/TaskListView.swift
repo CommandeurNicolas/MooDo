@@ -16,21 +16,26 @@ struct TaskListView: View {
         }
     }
     
-    // TextField focus
+    // Keyboard focus
     @FocusState private var focusedField: TaskFocusField?
     
     // New task
     private let minListRowHeight: CGFloat = 48
     @State private var newTaskTitle: String = ""
 
-    private var focusNewTaskAction: (() -> Void)? {
-        guard focusedField == nil,
-              editTaskId == nil,
-              !isShowingSaveError
-        else { return nil }
-        
-        return {
-            focusedField = .newTask
+    private var newTaskAction: NewTaskAction? {
+        guard !isShowingSaveError else { return nil }
+        return NewTaskAction(
+            canUseReturn: editTaskId == nil && (focusedField == nil || focusedField == .taskList)
+        ) {
+            // Update task if in edit mode
+            if let task = tasks.first(where: { $0.persistentModelID == editTaskId }) {
+                updateTaskTitle(task)
+                // Prevent new task text field focus if update error
+                guard editTaskId == nil else { return }
+            }
+            // Then focus new task field
+            focusField(.newTask)
         }
     }
     
@@ -38,8 +43,9 @@ struct TaskListView: View {
     @State private var isShowingSaveError: Bool = false
     @State private var saveErrorMessage: String = ""
     
-    // Hover task
+    // Hover and selection
     @State private var hoveredTaskId: PersistentIdentifier?
+    @State private var selectedTaskId: PersistentIdentifier?
     
     // Edit task
     @State private var editTaskId: PersistentIdentifier?
@@ -96,24 +102,32 @@ struct TaskListView: View {
                 ScrollViewReader { proxy in
                     ReorderableTaskList(
                         tasks: sortedTasks,
-                        isEnabled: editTaskId == nil,
+                        isEnabled: editTaskId == nil && !isShowingSaveError,
+                        editingTaskID: editTaskId,
                         hoveredTaskID: $hoveredTaskId,
-                        onMove: moveTask
+                        selectedTaskID: $selectedTaskId,
+                        focusedField: $focusedField,
+                        onMove: moveTask,
+                        onKeyPress: handleTaskKeyPress,
+                        onCancel: cancelEditingOrClearSelection
                     ) { task in
                         TaskRowView(
                             task: task,
+                            isSelected: selectedTaskId == task.persistentModelID,
                             editTaskId: $editTaskId,
                             editTaskTitle: $editTaskTitle,
                             hoveredTaskId: $hoveredTaskId,
                             focusedField: $focusedField,
                             onSave: { updateTaskTitle(task) },
-                            onCancel: { resetEditTextField() },
+                            onEdit: { editTask(task) },
+                            onCancel: cancelEditingOrClearSelection,
                             onDelete: { deleteItem(task) },
-                            onCompletionChange: { saveChanges() }
+                            onToggleCompletion: { toggleCompletion(task) }
                         )
                     }
-                    // Place the grip icon in the outer gutter to preserve the checkbox's original alignment.
-                    .padding(.leading, -TaskRowView.dragHandleGutterWidth)
+                    // Keep the grip in the margin and the checkbox aligned with "My list".
+                    .padding(.leading, -(TaskRowView.dragHandleGutterWidth + TaskRowView.selectionLeadingInset))
+                    .padding(.trailing, -TaskRowView.selectionTrailingInset)
                     .onChange(of: tasks.count) { previousCount, newCount in
                         guard newCount > previousCount,
                               let newTask = sortedTasks.last(where: {
@@ -169,6 +183,7 @@ struct TaskListView: View {
                         .foregroundStyle(.pastureMuted)
                 )
                 .textFieldStyle(.plain)
+                .accessibilityIdentifier("new-task-field")
                 .foregroundStyle(.pastureText)
                 .focused(
                     $focusedField,
@@ -179,7 +194,7 @@ struct TaskListView: View {
                     onSubmit()
                 }
                 .onExitCommand {
-                    focusedField = nil
+                    focusTaskList()
                 }
                 
                 // Trailing return icon
@@ -248,7 +263,8 @@ struct TaskListView: View {
         .foregroundStyle(.pastureText)
         .background(.pastureBackground)
         // Focus
-        .focusedSceneValue(\.focusNewTask, focusNewTaskAction)
+        .onAppear { focusTaskList() }
+        .focusedSceneValue(\.focusNewTask, newTaskAction)
         // Save error dialog
         .alert(
             "Couldn't save your changes",
@@ -271,7 +287,114 @@ struct TaskListView: View {
                   editTaskId == taskID
             else { return }
             
-            focusedField = .editTask(taskID)
+            focusField(.editTask(taskID))
+        }
+    }
+
+    private func focusField(_ field: TaskFocusField) {
+        // Let the key/menu event and any inserted editor finish updating the focus tree.
+        DispatchQueue.main.async {
+            focusedField = field
+        }
+    }
+
+    private func focusTaskList() {
+        focusField(.taskList)
+    }
+
+    private func handleTaskKeyPress(_ press: TaskKeyPress) -> KeyPress.Result {
+        // This handler is scoped to the list. Escape can clear SwiftUI's focus value
+        // while the native responder still sends keys here; an active editor takes priority.
+        // Ignore layout-related flags (such as Caps Lock and the arrow keys' numeric-pad flag).
+        guard !isShowingSaveError, focusedField != .newTask else { return .ignored }
+        
+        // Pressed modifiers
+        let modifiers = press.modifiers.intersection([.command, .control, .option, .shift])
+        
+        // Handle escape
+        if press.key == .escape, modifiers.isEmpty {
+            cancelEditingOrClearSelection()
+            return .handled
+        }
+        
+        // Skip if is editing
+        guard editTaskId == nil else { return .ignored }
+        
+        // Handle moving task
+        if press.key == .upArrow || press.key == .downArrow {
+            let direction = press.key == .upArrow ? -1 : 1
+            if modifiers == .option {
+                moveSelectedTask(by: direction)
+            } else if modifiers.isEmpty {
+                selectTask(by: direction)
+            } else {
+                return .ignored
+            }
+            return .handled
+        }
+
+        // Skip if have modifiers, following actions don't allow modifiers
+        guard modifiers.isEmpty else { return .ignored }
+        
+        // Handle task completion, edition and deletion
+        switch press.key {
+        // Accept the named delete keys and the ASCII DEL representation.
+        case .space, "e", .delete, .deleteForward, "\u{7f}":
+            // Consume repeats without performing another destructive action or toggle.
+            guard !press.isRepeat,
+                  let task = sortedTasks.first(where: { $0.persistentModelID == selectedTaskId })
+            else { return .handled }
+
+            switch press.key {
+            case .space: toggleCompletion(task)
+            case "e": editTask(task)
+            default: deleteItem(task)
+            }
+            return .handled
+        default:
+            return .ignored
+        }
+    }
+
+    private func selectTask(by direction: Int) {
+        let ordered = sortedTasks
+        guard !ordered.isEmpty else { return }
+        if let index = ordered.firstIndex(where: { $0.persistentModelID == selectedTaskId }) {
+            let next = min(ordered.count - 1, max(0, index + direction))
+            selectedTaskId = ordered[next].persistentModelID
+        } else {
+            selectedTaskId = (direction > 0 ? ordered.first : ordered.last)?.persistentModelID
+        }
+    }
+
+    private func moveSelectedTask(by direction: Int) {
+        let ordered = sortedTasks
+        guard let source = ordered.firstIndex(where: { $0.persistentModelID == selectedTaskId }),
+              ordered.indices.contains(source + direction),
+              ordered[source].isCompleted == ordered[source + direction].isCompleted
+        else { return }
+        
+        moveTask(
+            source: IndexSet(integer: source),
+            // +2 when moving down because it will be inserted before the given index
+            destination: direction < 0 ? source - 1 : source + 2
+        )
+    }
+
+    private func editTask(_ task: Task) {
+        guard editTaskId == nil, !isShowingSaveError else { return }
+        selectedTaskId = task.persistentModelID
+        editTaskTitle = task.title
+        editTaskId = task.persistentModelID
+    }
+
+    private func toggleCompletion(_ task: Task) {
+        guard editTaskId == nil, !isShowingSaveError else { return }
+        selectedTaskId = task.persistentModelID
+        focusTaskList()
+        task.isCompleted.toggle()
+        if !saveChanges() {
+            task.isCompleted.toggle()
         }
     }
     
@@ -306,14 +429,19 @@ struct TaskListView: View {
     }
 
     private func resetEditTextField() {
-        if let editTaskId,
-           focusedField == .editTask(editTaskId) {
-            // Clear focus
-            focusedField = nil
-        }
-        
+        focusedField = nil
         editTaskId = nil
         editTaskTitle = ""
+        focusTaskList()
+    }
+
+    private func cancelEditingOrClearSelection() {
+        if editTaskId != nil {
+            resetEditTextField()
+        } else {
+            selectedTaskId = nil
+            focusTaskList()
+        }
     }
     
     private func updateTaskTitle(_ task: Task) {
@@ -341,16 +469,29 @@ struct TaskListView: View {
     }
 
     private func deleteItem(_ task: Task) {
+        let taskID = task.persistentModelID
+        let remaining = sortedTasks.filter { $0.persistentModelID != taskID }
+        let index = sortedTasks.firstIndex(where: { $0.persistentModelID == taskID }) ?? 0
+        let nextID = remaining.isEmpty ? nil : remaining[min(index, remaining.count - 1)].persistentModelID
+
         withAnimation {
             modelContext.delete(task)
         }
-        // Try saving + reset edit text field in case the user deletes the task while editing
-        // TODO: handle differently when moving edit text field to .sheet()
-        if saveChanges() && editTaskId == task.persistentModelID {
-            resetEditTextField()
+        if saveChanges() {
+            if selectedTaskId == taskID {
+                selectedTaskId = nextID
+            }
+            if editTaskId == taskID {
+                resetEditTextField()
+            }
+            if editTaskId == nil {
+                focusTaskList()
+            }
+        } else {
+            modelContext.rollback()
         }
     }
-    
+
     private func moveTask(source: IndexSet, destination: Int) {
         guard editTaskId == nil,
               let firstIndex = source.first

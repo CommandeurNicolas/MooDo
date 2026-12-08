@@ -11,10 +11,11 @@ One list, a friendly cow, and a little space to focus on the next thing.
 
 ## What it does
 
-- Add tasks and check them off as you go.
-- Keep unfinished tasks above completed ones, in the order you added them.
+- Add tasks, edit their titles, and mark them complete.
+- Keep unfinished tasks above completed tasks.
+- Reorder tasks within either group.
 - See how many tasks are left and delete tasks you no longer need.
-- Save your list automatically on your Mac using SwiftData.
+- Save your list automatically on your Mac.
 - Follow your Mac's light or dark appearance.
 
 MooDo works offline and needs no account. V1 keeps things simple: a single local
@@ -63,12 +64,37 @@ managed Mac, your administrator may restrict this option. See
 
 - **Add a task:** type in **What needs doing?** and press **Return**, or click the
   return-arrow button.
-- **Start another task:** press **Return** when the input isn't focused to focus it.
-- **Leave the input:** press **Escape**.
 - **Complete or reopen a task:** click its checkbox.
-- **Delete a task:** click the **×** beside it. :warning:***Deletion is immediate***:warning:.
+- **Edit a task:** click its pencil button. Click the checkmark to save changes
+  or **×** to cancel.
+- **Reorder tasks:** drag a task by the handle on its left. Unfinished and
+  completed tasks are ordered separately.
+- **Delete a task:** click its trash button.
 
-Your changes are saved locally, so your list is there when you reopen the app.
+Changes are saved automatically on your Mac. **Deleted tasks cannot be restored.**
+
+### Keyboard shortcuts
+
+Select a task with the arrow keys or by clicking the empty space in its row.
+The following shortcuts apply when the task list is active:
+
+| Key | Action |
+| --- | --- |
+| **↑ / ↓** | Select the previous or next task |
+| **Space** | Complete or reopen the selected task |
+| **E** | Edit the selected task |
+| **Delete / Backspace** | Delete the selected task |
+| **⌥ ↑ / ↓** | Move the selected task up or down |
+| **⌘N** | Focus the new-task field |
+| **Return** | Focus the new-task field |
+| **Escape** | Clear the selection |
+
+In a text field, **Return** adds a task or saves an edit. **Escape** cancels an
+edit or returns to the list without clearing a new-task draft. Other keys retain
+their normal text-editing behavior.
+
+**⌘N** also works while typing. It saves an active edit before focusing the
+new-task field.
 
 ## Build from source
 

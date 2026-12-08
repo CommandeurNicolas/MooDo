@@ -30,12 +30,16 @@ struct ReorderableTaskList<Row: View>: View {
 
     let tasks: [Task]
     let isEnabled: Bool
+    let editingTaskID: PersistentIdentifier?
     @Binding var hoveredTaskID: PersistentIdentifier?
+    @Binding var selectedTaskID: PersistentIdentifier?
+    var focusedField: FocusState<TaskFocusField?>.Binding
     let onMove: (IndexSet, Int) -> Void
+    let onKeyPress: (TaskKeyPress) -> KeyPress.Result
+    let onCancel: () -> Void
     @ViewBuilder let row: (Task) -> Row
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @FocusState private var isListFocused: Bool
     @GestureState private var isDragging = false
     @State private var draggedTaskID: PersistentIdentifier?
     @State private var dragLocation: CGPoint?
@@ -86,21 +90,52 @@ struct ReorderableTaskList<Row: View>: View {
             // Keep the source mounted while edge scrolling during a drag.
             VStack(spacing: 0) {
                 ForEach(tasks) { task in
-                    HStack(spacing: 8) {
+                    HStack(spacing: TaskRowView.dragHandleSpacing) {
                         handle(for: task)
                         row(task)
                             .opacity(draggedTaskID == task.persistentModelID && !cancelled ? 0.45 : 1)
                     }
-                    .padding(.vertical, 8)
+                    .padding(.leading, TaskRowView.selectionLeadingInset)
+                    .padding(.trailing, TaskRowView.selectionTrailingInset)
+                    .padding(.vertical, 6)
                     .frame(minHeight: 48)
+                    // Focused task highlight
+                    .background {
+                        if selectedTaskID == task.persistentModelID {
+                            RoundedRectangle(cornerRadius: 8)
+                                .fill(.pastureChecked)
+                                .overlay {
+                                    if editingTaskID != task.persistentModelID {
+                                        RoundedRectangle(cornerRadius: 8)
+                                            .strokeBorder(.pastureGreen.opacity(0.45), lineWidth: 1)
+                                    }
+                                }
+                                // Include the padded grip normally; exclude its gutter while editing.
+                                .padding(
+                                    .leading,
+                                    editingTaskID == task.persistentModelID
+                                        ? TaskRowView.selectionLeadingInset + Self.handleGutterWidth - TaskRowView.dragHandleSpacing / 2
+                                        : 0
+                                )
+                                .padding(.vertical, 3)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    // List separator
                     .overlay(alignment: .bottom) {
                         Rectangle()
                             .fill(.pastureBorder)
                             .frame(height: 1)
-                            .padding(.leading, Self.handleGutterWidth)
+                            .padding(.leading, Self.handleGutterWidth + TaskRowView.selectionLeadingInset)
+                            .padding(.trailing, TaskRowView.selectionTrailingInset)
                             .allowsHitTesting(false)
                     }
                     .contentShape(Rectangle())
+                    .onTapGesture {
+                        guard isEnabled else { return }
+                        selectedTaskID = task.persistentModelID
+                        focusedField.wrappedValue = .taskList
+                    }
                     .onHover { hovering in
                         if hovering {
                             hoveredTaskID = task.persistentModelID
@@ -118,12 +153,14 @@ struct ReorderableTaskList<Row: View>: View {
                     }
                     .id(task.persistentModelID)
                     .accessibilityElement(children: .contain)
+                    .accessibilityAddTraits(selectedTaskID == task.persistentModelID ? .isSelected : [])
                     .accessibilityAction(named: "Move up") { move(task, by: -1) }
                     .accessibilityAction(named: "Move down") { move(task, by: 1) }
                 }
             }
             .padding(.vertical, 1) // Keep end insertion indicators inside the scroll clip.
         }
+        .frame(maxWidth: .infinity)
         .coordinateSpace(coordinateSpace)
         .scrollPosition($scrollPosition)
         .onScrollGeometryChange(for: ScrollMetrics.self) { geometry in
@@ -142,7 +179,8 @@ struct ReorderableTaskList<Row: View>: View {
                 Capsule()
                     .fill(.pastureGreen)
                     .frame(height: 2)
-                    .padding(.leading, Self.handleGutterWidth)
+                    .padding(.leading, Self.handleGutterWidth + TaskRowView.selectionLeadingInset)
+                    .padding(.trailing, TaskRowView.selectionTrailingInset)
                     .offset(y: indicatorY - 1)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -151,7 +189,19 @@ struct ReorderableTaskList<Row: View>: View {
         .clipped()
         .focusable()
         .focusEffectDisabled()
-        .focused($isListFocused)
+        .focused(focusedField, equals: .taskList)
+        .background {
+            TaskKeyboardInput(
+                areTaskShortcutsDisabled: !isEnabled || focusedField.wrappedValue == .newTask,
+                onKeyPress: handleKeyPress
+            )
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+        .onChange(of: selectedTaskID) { _, _ in
+            scrollToSelection()
+        }
         .onChange(of: isDragging) { _, active in
             if !active { resetDrag() }
         }
@@ -160,9 +210,14 @@ struct ReorderableTaskList<Row: View>: View {
         }
         .onChange(of: tasks.map(\.persistentModelID)) { _, _ in
             if draggedTaskID != nil { cancelled = true }
+            scrollToSelection()
         }
         .onExitCommand {
-            if draggedTaskID != nil { cancelled = true }
+            if draggedTaskID != nil {
+                cancelled = true
+            } else {
+                onCancel()
+            }
         }
         .onDisappear { resetDrag() }
         .task(id: autoScrollDirection) {
@@ -185,7 +240,7 @@ struct ReorderableTaskList<Row: View>: View {
             .frame(width: 14, height: 28)
             .contentShape(Rectangle())
             .pointerStyle(isDragging ? .grabActive : .grabIdle)
-            .opacity(isEnabled && (hoveredTaskID == task.persistentModelID || draggedTaskID == task.persistentModelID) ? 1 : 0)
+            .opacity(isEnabled && (selectedTaskID == task.persistentModelID || hoveredTaskID == task.persistentModelID || draggedTaskID == task.persistentModelID) ? 1 : 0)
             .allowsHitTesting(isEnabled)
             .help("Drag to reorder")
             .accessibilityHidden(true)
@@ -194,7 +249,10 @@ struct ReorderableTaskList<Row: View>: View {
                     .updating($isDragging) { _, active, _ in active = true }
                     .onChanged { value in
                         guard isEnabled, !cancelled else { return }
-                        if draggedTaskID == nil { isListFocused = true }
+                        if draggedTaskID == nil {
+                            focusedField.wrappedValue = .taskList
+                            selectedTaskID = task.persistentModelID
+                        }
                         draggedTaskID = task.persistentModelID
                         dragLocation = value.location
                     }
@@ -216,6 +274,21 @@ struct ReorderableTaskList<Row: View>: View {
               tasks[source + direction].isCompleted == task.isCompleted
         else { return }
         commit(source: source, destination: direction < 0 ? source - 1 : source + 2)
+    }
+
+    private func handleKeyPress(_ press: TaskKeyPress) -> KeyPress.Result {
+        if draggedTaskID != nil {
+            if press.key == .escape { cancelled = true }
+            return .handled
+        }
+        return onKeyPress(press)
+    }
+
+    private func scrollToSelection() {
+        guard let selectedTaskID, draggedTaskID == nil,
+              tasks.contains(where: { $0.persistentModelID == selectedTaskID })
+        else { return }
+        scrollPosition.scrollTo(id: selectedTaskID)
     }
 
     private func commit(source: Int, destination: Int) {
